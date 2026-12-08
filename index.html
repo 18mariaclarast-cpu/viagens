@@ -212,6 +212,19 @@ input[type=number]::-webkit-inner-spin-button { opacity: .4; }
 .sum-top .grand { background: var(--pink-soft); }
 .sum-top .grand b { color: var(--pink-deep); font-size: clamp(2.2rem, 6vw, 3.6rem); }
 .breakdown { padding: 18px; display: grid; gap: 9px; }
+.tb label.budget { background: var(--pink-soft); }
+.tb label.budget span { color: var(--pink-deep); }
+.bn { padding: 16px 18px; border-bottom: 1px solid var(--blue-deep); display: grid; gap: 10px; }
+.bn[hidden] { display: none; }
+.bn-msg { font: 2rem/1.1 var(--f-script); color: var(--blue-deep); }
+.bn-msg b { font: 400 1.5rem/1 var(--f-display); letter-spacing: .01em; margin-left: .15em; }
+.bn.over { background: var(--pink-soft); }
+.bn.over .bn-msg { color: var(--pink-deep); }
+.bn-track { position: relative; height: 14px; border: 1px solid var(--blue-deep); background: var(--paper); }
+.bn-track i { display: block; height: 100%; background: var(--blue-text); }
+.bn.over .bn-track i { background: var(--pink-hot); }
+.bn-track em { position: absolute; top: -5px; bottom: -5px; width: 2px; background: var(--pink-deep); }
+.bn-row { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font: 12px/1 var(--f-mono); color: var(--blue-deep); }
 .bk { display: grid; grid-template-columns: 170px 1fr 120px 48px; align-items: center; gap: 12px; font: 13px/1 var(--f-mono); }
 .bk-bar { height: 12px; border: 1px solid var(--blue-deep); background: var(--paper); }
 .bk-bar i { display: block; height: 100%; }
@@ -233,6 +246,8 @@ input[type=number]::-webkit-inner-spin-button { opacity: .4; }
 
 @media (max-width: 640px) {
   .sum-top { grid-template-columns: 1fr; }
+  .tb label.budget { grid-column: 1 / -1; }
+  .bn-msg { font-size: 1.7rem; }
   .sum-top > div { border-right: 0; border-bottom: 1px solid var(--blue-text); }
   .bk { grid-template-columns: 110px 1fr 90px; }
   .bk .p { display: none; }
@@ -313,6 +328,7 @@ input[type=number]::-webkit-inner-spin-button { opacity: .4; }
           <option value="BRL">BRL R$</option>
         </select>
       </label>
+      <label class="budget"><span>Orçamento máximo</span><input data-k="orcamento" type="number" min="0" step="1" inputmode="decimal" placeholder="opcional"></label>
     </div>
   </section>
 
@@ -323,6 +339,11 @@ input[type=number]::-webkit-inner-spin-button { opacity: .4; }
       <div class="grand"><span>Total da viagem</span><b id="tTotal">0</b></div>
       <div><span>Por pessoa</span><b id="tPP">0</b></div>
       <div><span>Por dia</span><b id="tPD">0</b></div>
+    </div>
+    <div class="bn" id="budget" hidden>
+      <div class="bn-msg" id="bnMsg"></div>
+      <div class="bn-track"><i id="bnFill"></i><em id="bnMark"></em></div>
+      <div class="bn-row"><span id="bnBudget"></span><span id="bnPct"></span><span id="bnPP"></span></div>
     </div>
     <div class="breakdown" id="breakdown"></div>
   </section>
@@ -360,7 +381,7 @@ let state;
 
 function blank() {
   return {
-    nome: '', origem: '', destino: '', pessoas: 1, partida: '', regresso: '', moeda: 'EUR', notas: '',
+    nome: '', origem: '', destino: '', pessoas: 1, partida: '', regresso: '', moeda: 'EUR', notas: '', orcamento: '',
     hotelNome: '', noites: '', noitesAuto: true,
     sec: Object.fromEntries(TEMPLATE.map(s => [s.id, s.rows.map(([label, basis]) => ({ label, basis, val: '' }))])),
   };
@@ -433,6 +454,25 @@ function render() {
   totals();
 }
 
+function budget(total) {
+  const box = document.getElementById('budget');
+  const b = num(state.orcamento);
+  box.hidden = !(b > 0);
+  if (!(b > 0)) return;
+  const diff = b - total, pct = total / b * 100;
+  box.classList.toggle('over', diff < 0);
+  document.getElementById('bnMsg').innerHTML =
+    Math.abs(diff) < 0.005 ? 'Mesmo no limite do orçamento'
+    : diff > 0 ? `Dentro do orçamento, sobram <b>${money(diff)}</b>`
+    : `Ultrapassa o orçamento em <b>${money(-diff)}</b>`;
+  const scale = Math.max(b, total);
+  document.getElementById('bnFill').style.width = (total / scale * 100) + '%';
+  document.getElementById('bnMark').style.left = `calc(${b / scale * 100}% - 1px)`;
+  document.getElementById('bnBudget').textContent = 'orçamento ' + money(b);
+  document.getElementById('bnPct').textContent = 'gasto ' + pct.toFixed(0) + '%';
+  document.getElementById('bnPP').textContent = (diff >= 0 ? 'sobra ' : 'excede ') + money(Math.abs(diff) / pessoas()) + ' por pessoa';
+}
+
 function totals() {
   document.querySelectorAll('tr[data-s]').forEach(tr => {
     const r = state.sec[tr.dataset.s][+tr.dataset.r];
@@ -449,6 +489,7 @@ function totals() {
   document.getElementById('tTotal').textContent = money(total);
   document.getElementById('tPP').textContent = money(total / pessoas());
   document.getElementById('tPD').textContent = dias ? money(total / dias) : '-';
+  budget(total);
   document.getElementById('breakdown').innerHTML = parts.map((p, i) => {
     const pct = total ? p.v / total * 100 : 0;
     return `<div class="bk${p.v ? '' : ' no-print'}"><span>${p.name}</span>
