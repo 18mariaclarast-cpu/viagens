@@ -1,5 +1,5 @@
 // offline cache; bump VERSION after changing index.html
-const VERSION = 'viagens-2';
+const VERSION = 'viagens-3';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

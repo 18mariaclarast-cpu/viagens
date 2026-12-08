@@ -276,11 +276,21 @@ input[type=number]::-webkit-inner-spin-button { opacity: .4; }
   .sec-extra label:first-child { flex: 1 1 100%; }
 }
 
+/* share dialog (iPhone) */
+.modal { position: fixed; inset: 0; z-index: 95; display: grid; place-items: center; padding: 20px; background: rgba(36, 54, 90, .28); }
+.modal[hidden] { display: none; }
+.modal-card { width: min(100%, 360px); background: var(--paper); border: 1px solid var(--blue-deep); padding: 22px 20px 18px; display: grid; gap: 10px; text-align: center; }
+.modal-title { font: 400 2rem/1 var(--f-display); text-transform: uppercase; color: var(--blue-text); }
+.modal-title em { font: 400 .8em/1 var(--f-script); text-transform: none; color: var(--pink-deep); margin-left: .2em; }
+.modal-name { font: 12px/1.4 var(--f-mono); color: var(--blue-deep); word-break: break-all; margin-bottom: 6px; }
+.modal-card .btn { display: block; text-align: center; text-decoration: none; padding: 12px; font-size: 14px; }
+.btn[disabled] { opacity: .5; cursor: wait; }
+
 /* print */
 @page { size: A4; margin: 14mm 12mm; }
 @media print {
   body { font-size: 11pt; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  body::after, .bar, .x, .add, .no-print { display: none !important; }
+  body::after, .bar, .x, .add, .no-print, .modal { display: none !important; }
   .sheet { padding: 0; max-width: none; }
   .head { padding: 10px 0 20px; }
   .head h1 { font-size: 46pt; }
@@ -358,6 +368,16 @@ input[type=number]::-webkit-inner-spin-button { opacity: .4; }
     <span class="sign">boa viagem</span>
   </div>
 </main>
+
+<div class="modal" id="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-title" id="mTitle"></div>
+    <div class="modal-name" id="mName"></div>
+    <button class="btn main" id="mShare">guardar ou partilhar</button>
+    <a class="btn" id="mOpen" target="_blank" rel="noopener">abrir</a>
+    <button class="btn ghost" id="mClose">fechar</button>
+  </div>
+</div>
 
 <script>
 // basis: pp = x pessoas, n = x noites, pn = x pessoas x noites, t = valor total
@@ -547,24 +567,263 @@ function fileBase() {
   return 'Custos_' + parts.replace(/[^\p{L}\p{N}_-]+/gu, '_');
 }
 
-document.getElementById('print').onclick = () => {
-  const t = document.title;
-  document.title = fileBase();
-  window.print();
-  document.title = t;
+// iPhone home-screen apps ignore window.print, so there the PDF is drawn on canvas
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+document.getElementById('print').onclick = async e => {
+  if (!IOS && !e.altKey) {
+    const t = document.title;
+    document.title = fileBase();
+    window.print();
+    document.title = t;
+    return;
+  }
+  const btn = e.currentTarget, label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'a preparar';
+  try { deliver(await makePdf(), fileBase() + '.pdf', 'PDF'); }
+  catch (err) { alert('Não foi possível criar o PDF: ' + err.message); }
+  finally { btn.disabled = false; btn.textContent = label; }
 };
+
+function deliver(blob, name, kind) {
+  const file = new File([blob], name, { type: blob.type });
+  const url = URL.createObjectURL(blob);
+  if (!IOS) {
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    return;
+  }
+  const m = document.getElementById('modal');
+  document.getElementById('mTitle').innerHTML = `${kind} <em>pronto</em>`;
+  document.getElementById('mName').textContent = name;
+  const share = document.getElementById('mShare');
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  share.hidden = !canShare;
+  share.onclick = () => navigator.share({ files: [file], title: name }).catch(() => {});
+  const open = document.getElementById('mOpen');
+  open.href = url;
+  open.textContent = canShare ? 'abrir' : 'abrir e guardar';
+  document.getElementById('mClose').onclick = () => { m.hidden = true; URL.revokeObjectURL(url); };
+  m.hidden = false;
+}
+
+// ---- PDF drawing (A4, points) ----
+const PW = 595.28, PH = 841.89, PM = 40, PS = 2.5;
+const PC = { paper: '#fbf8f2', blueSoft: '#dbe8f6', blueText: '#8db3e2', blueDeep: '#3d6aa8', ink: '#24365a',
+  pinkSoft: '#fbe7ec', pinkHot: '#ee9fb4', pinkDeep: '#c0587a', line: 'rgba(61,106,168,.2)', grid: 'rgba(61,106,168,.07)', gridMajor: 'rgba(61,106,168,.14)' };
+const PF = { d: 'Anton', s: '"Pinyon Script"', b: '"EB Garamond"', m: '"Courier Prime"' };
+
+function fmtDate(iso) { if (!iso) return ''; const [y, m, d] = iso.split('-'); return `${d}/${m}/${y}`; }
+
+async function makePdf() {
+  await Promise.all(['16px Anton', '16px "Pinyon Script"', '16px "EB Garamond"', '16px "Courier Prime"', 'bold 16px "Courier Prime"', 'italic 16px "Courier Prime"']
+    .map(f => document.fonts.load(f)));
+  const pages = [];
+  let ctx, y;
+  const L = PM, R = PW - PM, IW = R - L, BOTTOM = PH - PM - 18;
+  const newPage = () => {
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(PW * PS); cv.height = Math.round(PH * PS);
+    ctx = cv.getContext('2d'); ctx.scale(PS, PS);
+    ctx.fillStyle = PC.paper; ctx.fillRect(0, 0, PW, PH);
+    ctx.textBaseline = 'alphabetic';
+    pages.push(cv); y = PM;
+  };
+  const need = h => { if (y + h > BOTTOM) newPage(); };
+  const font = (f, size, pre = '') => { ctx.font = `${pre} ${size}px ${f}`.trim(); };
+  const txt = (t, x, yy, f, size, color, align = 'left', pre = '') => {
+    font(f, size, pre); ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(t, x, yy); ctx.textAlign = 'left';
+    return ctx.measureText(t).width;
+  };
+  const hline = (x1, x2, yy, color, w = .6) => { ctx.strokeStyle = color; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, yy); ctx.lineTo(x2, yy); ctx.stroke(); };
+  const rect = (x, yy, w, h, color, lw = .8) => { ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.strokeRect(x, yy, w, h); };
+  const fill = (x, yy, w, h, color) => { ctx.fillStyle = color; ctx.fillRect(x, yy, w, h); };
+  const wrap = (t, width, f, size) => {
+    font(f, size);
+    const out = [];
+    for (const para of String(t).split('\n')) {
+      let line = '';
+      for (const w of para.split(/\s+/)) {
+        const tryL = line ? line + ' ' + w : w;
+        if (ctx.measureText(tryL).width > width && line) { out.push(line); line = w; } else line = tryL;
+      }
+      out.push(line);
+    }
+    return out;
+  };
+
+  newPage();
+  // header with drawing grid
+  const HH = 112;
+  for (let gx = 0; gx <= IW; gx += 12) { const major = gx % 60 === 0; ctx.strokeStyle = major ? PC.gridMajor : PC.grid; ctx.lineWidth = .5; ctx.beginPath(); ctx.moveTo(L + gx, y); ctx.lineTo(L + gx, y + HH); ctx.stroke(); }
+  for (let gy = 0; gy <= HH; gy += 12) hline(L, R, y + gy, gy % 60 === 0 ? PC.gridMajor : PC.grid, .5);
+  const tw = txt('CUSTOS DE', L, y + 56, PF.d, 52, PC.blueText);
+  txt('viagem', L + tw + 8, y + 62, PF.s, 32, PC.pinkDeep);
+  if (state.nome) txt(state.nome, L, y + 98, PF.s, 24, PC.pinkDeep);
+  y += HH + 10;
+
+  // trip info block
+  const cells = [['Origem', state.origem], ['Destino', state.destino], ['Nº pessoas', String(pessoas())],
+    ['Partida', fmtDate(state.partida)], ['Regresso', fmtDate(state.regresso)],
+    num(state.orcamento) > 0 ? ['Orçamento máximo', money(num(state.orcamento))] : ['Moeda', state.moeda]];
+  const cw = IW / 3, ch = 34;
+  cells.forEach(([k, v], i) => {
+    const cx = L + (i % 3) * cw, cy = y + Math.floor(i / 3) * ch;
+    if (k === 'Orçamento máximo') fill(cx, cy, cw, ch, PC.pinkSoft);
+    txt(k.toUpperCase(), cx + 8, cy + 11, PF.m, 6.5, k === 'Orçamento máximo' ? PC.pinkDeep : PC.blueDeep);
+    txt(v || '', cx + 8, cy + 27, PF.b, 12, PC.ink);
+    rect(cx, cy, cw, ch, PC.blueText, .5);
+  });
+  rect(L, y, IW, ch * 2, PC.blueDeep, .8);
+  y += ch * 2 + 18;
+  hline(L, R, y, PC.blueDeep, .8);
+  y += 8;
+
+  // sections
+  const COL_VAL = L + 330, COL_MULT = L + 342, COL_ITEM = 268;
+  let secNo = 0;
+  TEMPLATE.forEach(sec => {
+    const tot = secTotal(sec.id);
+    if (!tot) return;
+    const rows = state.sec[sec.id].filter(r => num(r.val));
+    need(70);
+    y += 26;
+    txt(String(++secNo).padStart(2, '0'), L, y, PF.m, 8, PC.blueDeep);
+    const w1 = txt(sec.title.toUpperCase(), L + 20, y, PF.d, 19, PC.ink);
+    if (sec.em) txt(sec.em, L + 26 + w1, y + 1, PF.s, 17, PC.pinkDeep);
+    txt(money(tot), R, y, PF.m, 11, PC.pinkDeep, 'right', 'bold');
+    y += 8;
+    if (sec.hotel && (state.hotelNome || noites())) {
+      y += 10;
+      txt([state.hotelNome, noites() ? `nº dias (noites) ${noites()}` : ''].filter(Boolean).join('     '), L, y, PF.m, 8, PC.blueDeep);
+      y += 4;
+    }
+    y += 12;
+    txt('ITEM', L + 4, y, PF.m, 6.5, PC.blueDeep);
+    txt('VALOR', COL_VAL, y, PF.m, 6.5, PC.blueDeep, 'right');
+    txt('MULTIPLICA', COL_MULT, y, PF.m, 6.5, PC.blueDeep);
+    txt('TOTAL', R - 4, y, PF.m, 6.5, PC.blueDeep, 'right');
+    y += 5; hline(L, R, y, PC.blueDeep, .7);
+    rows.forEach(r => {
+      const lines = wrap(r.label || '', COL_ITEM, PF.b, 11);
+      const rh = 8 + lines.length * 13;
+      need(rh);
+      lines.forEach((ln, k) => txt(ln, L + 4, y + 14 + k * 13, PF.b, 11, PC.ink));
+      txt(money(num(r.val)), COL_VAL, y + 14, PF.m, 9.5, PC.ink, 'right');
+      txt(BASIS[r.basis], COL_MULT, y + 14, PF.m, 7.5, PC.blueDeep);
+      txt(money(rowTotal(r)), R - 4, y + 14, PF.m, 9.5, PC.ink, 'right');
+      y += rh; hline(L, R, y, PC.line, .5);
+    });
+  });
+
+  // summary
+  const parts = TEMPLATE.map(s => ({ name: s.title + (s.em ? ' ' + s.em : ''), v: secTotal(s.id) }));
+  const total = parts.reduce((a, p) => a + p.v, 0);
+  const shown = parts.map((p, i) => ({ ...p, i })).filter(p => p.v);
+  const b = num(state.orcamento);
+  const dias = nightsFromDates() != null ? nightsFromDates() + 1 : noites() ? noites() + 1 : 0;
+  const topH = 54, budH = b > 0 ? 62 : 0, bkH = shown.length ? shown.length * 15 + 18 : 0;
+  y += 30; need(topH + budH + bkH);
+  const sy = y, c1 = IW * .4, c2 = IW * .3;
+  fill(L, y, c1, topH, PC.pinkSoft);
+  [['TOTAL DA VIAGEM', money(total), L, PC.pinkDeep, 30], ['POR PESSOA', money(total / pessoas()), L + c1, PC.ink, 22],
+   ['POR DIA', dias ? money(total / dias) : '-', L + c1 + c2, PC.ink, 22]].forEach(([k, v, x, col, sz], j) => {
+    txt(k, x + 10, y + 13, PF.m, 6.5, PC.blueDeep);
+    txt(v, x + 10, y + 44, PF.d, sz, col);
+    if (j) { ctx.strokeStyle = PC.blueText; ctx.lineWidth = .5; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + topH); ctx.stroke(); }
+  });
+  y += topH; hline(L, R, y, PC.blueDeep, .8);
+  if (b > 0) {
+    const diff = b - total, over = diff < -0.005, scale = Math.max(b, total);
+    if (over) fill(L, y, IW, budH, PC.pinkSoft);
+    const col = over ? PC.pinkDeep : PC.blueDeep;
+    let msg, amt = '';
+    if (Math.abs(diff) < 0.005) msg = 'Mesmo no limite do orçamento';
+    else if (diff > 0) { msg = 'Dentro do orçamento, sobram'; amt = money(diff); }
+    else { msg = 'Ultrapassa o orçamento em'; amt = money(-diff); }
+    const mw = txt(msg, L + 10, y + 22, PF.s, 18, col);
+    if (amt) txt(amt, L + 16 + mw, y + 22, PF.d, 15, col);
+    const by = y + 31, bw = IW - 20;
+    fill(L + 10, by, bw, 8, PC.paper);
+    fill(L + 10, by, bw * total / scale, 8, over ? PC.pinkHot : PC.blueText);
+    rect(L + 10, by, bw, 8, PC.blueDeep, .6);
+    fill(L + 10 + bw * b / scale - .6, by - 3, 1.2, 14, PC.pinkDeep);
+    txt('orçamento ' + money(b), L + 10, y + 53, PF.m, 7.5, PC.blueDeep);
+    txt('gasto ' + (total / b * 100).toFixed(0) + '%', L + IW / 2, y + 53, PF.m, 7.5, PC.blueDeep, 'center');
+    txt((diff >= 0 ? 'sobra ' : 'excede ') + money(Math.abs(diff) / pessoas()) + ' por pessoa', R - 10, y + 53, PF.m, 7.5, PC.blueDeep, 'right');
+    y += budH; hline(L, R, y, PC.blueDeep, .8);
+  }
+  if (shown.length) {
+    y += 9;
+    const barX = L + 130, barW = IW - 130 - 120;
+    shown.forEach(p => {
+      const pct = total ? p.v / total : 0;
+      txt(p.name, L + 10, y + 9, PF.m, 8, PC.ink);
+      fill(barX, y + 2, barW * pct, 8, COLORS[p.i]);
+      rect(barX, y + 2, barW, 8, PC.blueDeep, .5);
+      txt(money(p.v), R - 40, y + 9, PF.m, 8, PC.ink, 'right');
+      txt((pct * 100).toFixed(0) + '%', R - 10, y + 9, PF.m, 8, PC.blueDeep, 'right');
+      y += 15;
+    });
+    y += 9;
+  }
+  rect(L, sy, IW, y - sy, PC.blueDeep, .8);
+
+  // notes
+  if (state.notas.trim()) {
+    const lines = wrap(state.notas.trim(), IW - 16, PF.b, 11);
+    need(50);
+    y += 34;
+    txt('NOTAS', L, y, PF.d, 19, PC.ink);
+    y += 8;
+    lines.forEach(ln => { need(15); y += 15; txt(ln, L + 8, y, PF.b, 11, PC.ink); hline(L, R, y + 4, PC.line, .4); });
+  }
+
+  // footer on every page
+  const stamp = 'atualizado ' + new Date().toLocaleDateString('pt-PT');
+  pages.forEach((cv, i) => {
+    ctx = cv.getContext('2d');
+    txt(stamp + (pages.length > 1 ? `     ${i + 1}/${pages.length}` : ''), L, PH - PM + 6, PF.m, 7, PC.blueDeep, 'left', 'italic');
+    if (i === pages.length - 1) txt('boa viagem', R, PH - PM + 8, PF.s, 18, PC.pinkDeep, 'right');
+  });
+  return pdfFromCanvases(pages);
+}
+
+function pdfFromCanvases(cvs) {
+  const parts = [], offs = [];
+  let len = 0;
+  const bytes = str => { const u = new Uint8Array(str.length); for (let i = 0; i < str.length; i++) u[i] = str.charCodeAt(i) & 255; return u; };
+  const push = x => { const u = typeof x === 'string' ? bytes(x) : x; parts.push(u); len += u.length; };
+  const obj = (n, f) => { offs[n] = len; push(`${n} 0 obj\n`); f(); push('\nendobj\n'); };
+  push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+  const n = cvs.length;
+  obj(1, () => push('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => push(`<< /Type /Pages /Kids [${cvs.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] /Count ${n} >>`));
+  cvs.forEach((cv, i) => {
+    const p = 3 + i * 3;
+    const jpg = bytes(atob(cv.toDataURL('image/jpeg', .9).split(',')[1]));
+    const cs = `q ${PW} 0 0 ${PH} 0 0 cm /Im0 Do Q`;
+    obj(p, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 ${p + 2} 0 R >> >> /Contents ${p + 1} 0 R >>`));
+    obj(p + 1, () => push(`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`));
+    obj(p + 2, () => {
+      push(`<< /Type /XObject /Subtype /Image /Width ${cv.width} /Height ${cv.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`);
+      push(jpg); push('\nendstream');
+    });
+  });
+  const size = 3 + n * 3, xref = len;
+  push(`xref\n0 ${size}\n0000000000 65535 f \n` + offs.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join(''));
+  push(`trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
 document.getElementById('newTrip').onclick = () => {
   if (!confirm('Limpar tudo e começar uma viagem nova? Guarda primeiro o PDF ou os dados se quiseres manter esta.')) return;
   state = blank();
   render();
 };
-document.getElementById('saveJson').onclick = () => {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
-  a.download = fileBase() + '.json';
-  a.click();
-  URL.revokeObjectURL(a.href);
-};
+document.getElementById('saveJson').onclick = () =>
+  deliver(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }), fileBase() + '.json', 'Dados');
 document.getElementById('openJson').onclick = () => document.getElementById('fileIn').click();
 document.getElementById('fileIn').onchange = async e => {
   const f = e.target.files[0];
